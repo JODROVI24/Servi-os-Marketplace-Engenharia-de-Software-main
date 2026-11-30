@@ -70,7 +70,7 @@ openai==3.57.0
     # via pertoja-marketplace
 packageurl-python==0.17.6
     # via cyclonedx-python-lib
-packaging==26.3
+packaging==26.4
     # via
     #   pip-audit
     #   pip-requirements-parser
