@@ -1,6 +1,7 @@
 """Blueprint de criação, pagamento legado e listagem de pedidos."""
 
 import secrets
+from datetime import datetime
 
 from flask import Blueprint, jsonify, request
 
@@ -83,89 +84,110 @@ def create_order():
     if not servico_id:
         return jsonify({"error": "servico_id é obrigatório.", "code": "BAD_REQUEST"}), 400
 
-    conn = compat_get_db_connection()
-    service = conn.execute("SELECT * FROM services WHERE id = ? AND ativo = 1", (servico_id,)).fetchone()
-    if not service:
-        conn.close()
-        return jsonify({"error": "Serviço selecionado não está disponível.", "code": "NOT_FOUND"}), 404
-
-    if service["prestador_id"] == user["id"]:
-        conn.close()
-        return jsonify(
-            {"error": "Não é permitido solicitar seu próprio serviço.", "code": "SELF_HIRE_NOT_ALLOWED"}
-        ), 400
-
-    prestador = conn.execute("SELECT id, status_conta FROM users WHERE id = ?", (service["prestador_id"],)).fetchone()
-    if not prestador or row_get(prestador, "status_conta", "ativo") != "ativo":
-        conn.close()
-        return jsonify({"error": "Prestador indisponível ou suspenso no momento.", "code": "PROVIDER_UNAVAILABLE"}), 403
-
-    observacoes = str(data.get("observacoes") or "").strip()[:1000]
-    complemento_cli = str(data.get("complemento") or row_get(user, "complemento", "")).strip()
     modalidade = str(data.get("modalidade") or "imediato").strip().lower()
     if modalidade not in ("imediato", "agendado"):
         modalidade = "imediato"
     agendado_para = str(data.get("agendado_para") or "").strip() or None
-    metodo_pagamento = str(data.get("metodo_pagamento") or "escrow").strip().lower()
-    if metodo_pagamento == "escrow_local":
-        metodo_pagamento = "escrow"
-    elif metodo_pagamento not in ("pix", "cartao", "boleto", "escrow"):
-        metodo_pagamento = "escrow"
-    codigo_confirmacao = f"{secrets.randbelow(9000) + 1000}"
+    if modalidade == "agendado":
+        if not agendado_para:
+            return jsonify(
+                {
+                    "error": "Data/hora de agendamento (agendado_para) é obrigatória para modalidade agendado.",
+                    "code": "BAD_REQUEST",
+                }
+            ), 400
+        try:
+            datetime.fromisoformat(agendado_para.replace("Z", "+00:00"))
+        except ValueError:
+            return jsonify(
+                {
+                    "error": "Data/hora de agendamento (agendado_para) inválida. Utilize formato ISO-8601.",
+                    "code": "BAD_REQUEST",
+                }
+            ), 400
 
-    cep_cli = str(data.get("cep") or user["cep"] or "").strip()
-    end_cli = str(data.get("endereco") or user["endereco"] or "").strip()
-    num_cli = str(data.get("numero") or user["numero"] or "").strip()
-    bairro_cli = str(data.get("bairro") or user["bairro"] or "").strip()
-    cidade_cli = str(data.get("cidade") or user["cidade"] or "São Paulo").strip()
-    estado_cli = str(data.get("estado") or user["estado"] or "SP").strip()
+    conn = compat_get_db_connection()
+    try:
+        service = conn.execute("SELECT * FROM services WHERE id = ? AND ativo = 1", (servico_id,)).fetchone()
+        if not service:
+            return jsonify({"error": "Serviço selecionado não está disponível.", "code": "NOT_FOUND"}), 404
 
-    user_lat_fallback = safe_coord(user["lat"], -23.5653, -90.0, 90.0)
-    user_lng_fallback = safe_coord(user["lng"], -46.6517, -180.0, 180.0)
-    lat_cliente = safe_coord(data.get("lat"), user_lat_fallback, -90.0, 90.0)
-    lng_cliente = safe_coord(data.get("lng"), user_lng_fallback, -180.0, 180.0)
+        if service["prestador_id"] == user["id"]:
+            return jsonify(
+                {"error": "Não é permitido solicitar seu próprio serviço.", "code": "SELF_HIRE_NOT_ALLOWED"}
+            ), 400
 
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        INSERT INTO orders (
-            cliente_id, prestador_id, servico_id, preco_total, observacoes,
-            cep_cliente, endereco_cliente, numero_cliente, complemento_cliente,
-            bairro_cliente, cidade_cliente, estado_cliente, lat_cliente, lng_cliente,
-            modalidade, agendado_para, metodo_pagamento, pago, codigo_confirmacao, status
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'solicitado')
-    """,
-        (
-            user["id"],
-            service["prestador_id"],
-            service["id"],
-            service["preco"],
-            observacoes,
-            cep_cli,
-            end_cli,
-            num_cli,
-            complemento_cli,
-            bairro_cli,
-            cidade_cli,
-            estado_cli,
-            lat_cliente,
-            lng_cliente,
-            modalidade,
-            agendado_para,
-            metodo_pagamento,
-            codigo_confirmacao,
-        ),
-    )
-    conn.commit()
-    order_id = cursor.lastrowid
-    if aceite_termos in (True, "true", "True", "1", 1):
-        conn.execute(
-            "INSERT INTO user_consents (user_id, doc_type, doc_version, ip_hash) VALUES (?, 'pedido_escrow', ?, ?)",
-            (user["id"], str(data.get("versao_termos") or "2026.1").strip()[:20], hash_ip(get_client_ip())),
+        prestador = conn.execute(
+            "SELECT id, status_conta FROM users WHERE id = ?", (service["prestador_id"],)
+        ).fetchone()
+        if not prestador or row_get(prestador, "status_conta", "ativo") != "ativo":
+            return jsonify(
+                {"error": "Prestador indisponível ou suspenso no momento.", "code": "PROVIDER_UNAVAILABLE"}
+            ), 403
+
+        observacoes = str(data.get("observacoes") or "").strip()[:1000]
+        complemento_cli = str(data.get("complemento") or row_get(user, "complemento", "")).strip()
+        metodo_pagamento = str(data.get("metodo_pagamento") or "escrow").strip().lower()
+        if metodo_pagamento == "escrow_local":
+            metodo_pagamento = "escrow"
+        elif metodo_pagamento not in ("pix", "cartao", "boleto", "escrow"):
+            metodo_pagamento = "escrow"
+        codigo_confirmacao = f"{secrets.randbelow(9000) + 1000}"
+
+        cep_cli = str(data.get("cep") or user["cep"] or "").strip()
+        end_cli = str(data.get("endereco") or user["endereco"] or "").strip()
+        num_cli = str(data.get("numero") or user["numero"] or "").strip()
+        bairro_cli = str(data.get("bairro") or user["bairro"] or "").strip()
+        cidade_cli = str(data.get("cidade") or user["cidade"] or "São Paulo").strip()
+        estado_cli = str(data.get("estado") or user["estado"] or "SP").strip()
+
+        user_lat_fallback = safe_coord(user["lat"], -23.5653, -90.0, 90.0)
+        user_lng_fallback = safe_coord(user["lng"], -46.6517, -180.0, 180.0)
+        lat_cliente = safe_coord(data.get("lat"), user_lat_fallback, -90.0, 90.0)
+        lng_cliente = safe_coord(data.get("lng"), user_lng_fallback, -180.0, 180.0)
+
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO orders (
+                cliente_id, prestador_id, servico_id, preco_total, observacoes,
+                cep_cliente, endereco_cliente, numero_cliente, complemento_cliente,
+                bairro_cliente, cidade_cliente, estado_cliente, lat_cliente, lng_cliente,
+                modalidade, agendado_para, metodo_pagamento, pago, codigo_confirmacao, status
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'solicitado')
+        """,
+            (
+                user["id"],
+                service["prestador_id"],
+                service["id"],
+                service["preco"],
+                observacoes,
+                cep_cli,
+                end_cli,
+                num_cli,
+                complemento_cli,
+                bairro_cli,
+                cidade_cli,
+                estado_cli,
+                lat_cliente,
+                lng_cliente,
+                modalidade,
+                agendado_para,
+                metodo_pagamento,
+                codigo_confirmacao,
+            ),
         )
         conn.commit()
-    conn.close()
+        order_id = cursor.lastrowid
+        if aceite_termos in (True, "true", "True", "1", 1):
+            conn.execute(
+                "INSERT INTO user_consents (user_id, doc_type, doc_version, ip_hash) VALUES (?, 'pedido_escrow', ?, ?)",
+                (user["id"], str(data.get("versao_termos") or "2026.1").strip()[:20], hash_ip(get_client_ip())),
+            )
+            conn.commit()
+    finally:
+        conn.close()
 
     return jsonify(
         {
@@ -343,116 +365,117 @@ def list_orders():
         return jsonify({"error": "Acesso não autorizado."}), 401
 
     conn = compat_get_db_connection()
-    if user["tipo"] == "cliente":
-        sql = """
-            SELECT
-                o.id AS order_id,
-                o.status,
-                o.preco_total,
-                o.observacoes,
-                o.complemento_cliente,
-                o.modalidade,
-                o.agendado_para,
-                o.metodo_pagamento,
-                o.pago,
-                o.codigo_confirmacao,
-                o.motivo_cancelamento,
-                o.escrow_status,
-                o.taxa_deslocamento,
-                o.valor_estornado,
-                o.share_token,
-                o.confirmado_cliente,
-                o.release_due_at,
-                o.prestador_lat_atual,
-                o.prestador_lng_atual,
-                o.prestador_gps_accuracy,
-                o.prestador_gps_updated_at,
-                EXISTS(SELECT 1 FROM reviews r WHERE r.order_id = o.id AND COALESCE(r.autor_tipo, 'cliente') = 'cliente') AS ja_avaliado,
-                o.criado_em,
-                COALESCE(s.titulo, 'Serviço Solicitado') AS servico_titulo,
-                COALESCE(s.categoria, 'Geral') AS servico_categoria,
-                u.id AS prestador_id,
-                COALESCE(u.nome, 'Profissional') AS prestador_nome,
-                u.telefone AS prestador_telefone,
-                COALESCE(s.endereco, u.endereco) AS prestador_endereco,
-                COALESCE(s.numero, u.numero) AS prestador_numero,
-                COALESCE(s.bairro, u.bairro) AS prestador_bairro,
-                COALESCE(s.cidade, u.cidade) AS prestador_cidade,
-                COALESCE(s.estado, u.estado) AS prestador_estado,
-                COALESCE(s.lat, u.lat) AS prestador_lat,
-                COALESCE(s.lng, u.lng) AS prestador_lng
-            FROM orders o
-            LEFT JOIN services s ON o.servico_id = s.id
-            LEFT JOIN users u ON o.prestador_id = u.id
-            WHERE o.cliente_id = ?
-            ORDER BY o.criado_em DESC
-        """
-        orders = conn.execute(sql, (user["id"],)).fetchall()
-    else:
-        sql = """
-            SELECT
-                o.id AS order_id,
-                o.status,
-                o.preco_total,
-                o.observacoes,
-                o.cep_cliente,
-                o.endereco_cliente,
-                o.numero_cliente,
-                o.complemento_cliente,
-                o.bairro_cliente,
-                o.cidade_cliente,
-                o.estado_cliente,
-                o.lat_cliente,
-                o.lng_cliente,
-                o.modalidade,
-                o.agendado_para,
-                o.metodo_pagamento,
-                o.pago,
-                o.codigo_confirmacao,
-                o.motivo_cancelamento,
-                o.escrow_status,
-                o.taxa_deslocamento,
-                o.valor_estornado,
-                o.share_token,
-                o.confirmado_cliente,
-                o.release_due_at,
-                o.prestador_lat_atual,
-                o.prestador_lng_atual,
-                o.prestador_gps_accuracy,
-                o.prestador_gps_updated_at,
-                EXISTS(SELECT 1 FROM reviews r WHERE r.order_id = o.id AND COALESCE(r.autor_tipo, 'cliente') = 'prestador') AS ja_avaliado,
-                o.criado_em,
-                COALESCE(s.titulo, 'Serviço Solicitado') AS servico_titulo,
-                COALESCE(s.categoria, 'Geral') AS servico_categoria,
-                u.id AS cliente_id,
-                COALESCE(u.nome, 'Cliente') AS cliente_nome,
-                u.telefone AS cliente_telefone
-            FROM orders o
-            LEFT JOIN services s ON o.servico_id = s.id
-            LEFT JOIN users u ON o.cliente_id = u.id
-            WHERE o.prestador_id = ?
-            ORDER BY o.criado_em DESC
-        """
-        orders = conn.execute(sql, (user["id"],)).fetchall()
+    try:
+        if user["tipo"] == "cliente":
+            sql = """
+                SELECT
+                    o.id AS order_id,
+                    o.status,
+                    o.preco_total,
+                    o.observacoes,
+                    o.complemento_cliente,
+                    o.modalidade,
+                    o.agendado_para,
+                    o.metodo_pagamento,
+                    o.pago,
+                    o.codigo_confirmacao,
+                    o.motivo_cancelamento,
+                    o.escrow_status,
+                    o.taxa_deslocamento,
+                    o.valor_estornado,
+                    o.share_token,
+                    o.confirmado_cliente,
+                    o.release_due_at,
+                    o.prestador_lat_atual,
+                    o.prestador_lng_atual,
+                    o.prestador_gps_accuracy,
+                    o.prestador_gps_updated_at,
+                    EXISTS(SELECT 1 FROM reviews r WHERE r.order_id = o.id AND COALESCE(r.autor_tipo, 'cliente') = 'cliente') AS ja_avaliado,
+                    o.criado_em,
+                    COALESCE(s.titulo, 'Serviço Solicitado') AS servico_titulo,
+                    COALESCE(s.categoria, 'Geral') AS servico_categoria,
+                    u.id AS prestador_id,
+                    COALESCE(u.nome, 'Profissional') AS prestador_nome,
+                    u.telefone AS prestador_telefone,
+                    COALESCE(s.endereco, u.endereco) AS prestador_endereco,
+                    COALESCE(s.numero, u.numero) AS prestador_numero,
+                    COALESCE(s.bairro, u.bairro) AS prestador_bairro,
+                    COALESCE(s.cidade, u.cidade) AS prestador_cidade,
+                    COALESCE(s.estado, u.estado) AS prestador_estado,
+                    COALESCE(s.lat, u.lat) AS prestador_lat,
+                    COALESCE(s.lng, u.lng) AS prestador_lng
+                FROM orders o
+                LEFT JOIN services s ON o.servico_id = s.id
+                LEFT JOIN users u ON o.prestador_id = u.id
+                WHERE o.cliente_id = ?
+                ORDER BY o.criado_em DESC
+            """
+            orders = conn.execute(sql, (user["id"],)).fetchall()
+        else:
+            sql = """
+                SELECT
+                    o.id AS order_id,
+                    o.status,
+                    o.preco_total,
+                    o.observacoes,
+                    o.cep_cliente,
+                    o.endereco_cliente,
+                    o.numero_cliente,
+                    o.complemento_cliente,
+                    o.bairro_cliente,
+                    o.cidade_cliente,
+                    o.estado_cliente,
+                    o.lat_cliente,
+                    o.lng_cliente,
+                    o.modalidade,
+                    o.agendado_para,
+                    o.metodo_pagamento,
+                    o.pago,
+                    o.codigo_confirmacao,
+                    o.motivo_cancelamento,
+                    o.escrow_status,
+                    o.taxa_deslocamento,
+                    o.valor_estornado,
+                    o.share_token,
+                    o.confirmado_cliente,
+                    o.release_due_at,
+                    o.prestador_lat_atual,
+                    o.prestador_lng_atual,
+                    o.prestador_gps_accuracy,
+                    o.prestador_gps_updated_at,
+                    EXISTS(SELECT 1 FROM reviews r WHERE r.order_id = o.id AND COALESCE(r.autor_tipo, 'cliente') = 'prestador') AS ja_avaliado,
+                    o.criado_em,
+                    COALESCE(s.titulo, 'Serviço Solicitado') AS servico_titulo,
+                    COALESCE(s.categoria, 'Geral') AS servico_categoria,
+                    u.id AS cliente_id,
+                    COALESCE(u.nome, 'Cliente') AS cliente_nome,
+                    u.telefone AS cliente_telefone
+                FROM orders o
+                LEFT JOIN services s ON o.servico_id = s.id
+                LEFT JOIN users u ON o.cliente_id = u.id
+                WHERE o.prestador_id = ?
+                ORDER BY o.criado_em DESC
+            """
+            orders = conn.execute(sql, (user["id"],)).fetchall()
 
-    counterpart_tipo = "prestador" if user["tipo"] == "cliente" else "cliente"
-    counterpart_reviews = {}
-    order_ids = [o["order_id"] for o in orders]
-    if order_ids:
-        placeholders = ",".join(["?"] * len(order_ids))
-        rev_rows = conn.execute(
-            f"SELECT id, order_id, revealed_at, criado_em, replied_at, contestada FROM reviews WHERE order_id IN ({placeholders}) AND COALESCE(autor_tipo, 'cliente') = ?",
-            (*order_ids, counterpart_tipo),
-        ).fetchall()
-        for rr in rev_rows:
-            if is_review_revealed(rr):
-                counterpart_reviews[rr["order_id"]] = {
-                    "id": rr["id"],
-                    "replied": row_get(rr, "replied_at") is not None,
-                    "contestada": bool(int(row_get(rr, "contestada", 0) or 0)),
-                }
-
-    conn.close()
+        counterpart_tipo = "prestador" if user["tipo"] == "cliente" else "cliente"
+        counterpart_reviews = {}
+        order_ids = [o["order_id"] for o in orders]
+        if order_ids:
+            placeholders = ",".join(["?"] * len(order_ids))
+            rev_rows = conn.execute(
+                f"SELECT id, order_id, revealed_at, criado_em, replied_at, contestada FROM reviews WHERE order_id IN ({placeholders}) AND COALESCE(autor_tipo, 'cliente') = ?",
+                (*order_ids, counterpart_tipo),
+            ).fetchall()
+            for rr in rev_rows:
+                if is_review_revealed(rr):
+                    counterpart_reviews[rr["order_id"]] = {
+                        "id": rr["id"],
+                        "replied": row_get(rr, "replied_at") is not None,
+                        "contestada": bool(int(row_get(rr, "contestada", 0) or 0)),
+                    }
+    finally:
+        conn.close()
     mask_pii = request.args.get("mask_pii") == "1"
     result = []
     for o in orders:
