@@ -289,8 +289,10 @@ def login():
         return rl_resp
 
     conn = compat_get_db_connection()
-    user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-    conn.close()
+    try:
+        user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+    finally:
+        conn.close()
 
     if not user or not check_password_hash(user["senha_hash"], senha):
         return jsonify({"error": "Credenciais inválidas. Verifique seu e-mail e senha."}), 401

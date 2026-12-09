@@ -1,5 +1,6 @@
 """Rotas de ciclo de vida do pedido (status, confirmação e disputa) para orders_bp."""
 
+import hmac
 from datetime import datetime, timedelta, timezone
 
 from flask import jsonify, request
@@ -92,7 +93,7 @@ def register_order_lifecycle_routes(orders_bp) -> None:
                 if not pin_esperado:
                     return jsonify({"error": "Código de confirmação (PIN) ausente no pedido."}), 400
                 pin_informado = str(data.get("codigo_confirmacao") or "").strip()
-                if not pin_informado or pin_informado != pin_esperado:
+                if not pin_informado or not hmac.compare_digest(pin_informado, pin_esperado):
                     conn.execute(
                         "UPDATE orders SET pin_tentativas = COALESCE(pin_tentativas, 0) + 1, atualizado_em = CURRENT_TIMESTAMP WHERE id = ?",
                         (order_id,),

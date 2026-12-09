@@ -2019,7 +2019,7 @@ class TestMarketplaceFull(unittest.TestCase):
         self.assertIsNotNone(alvo_open["cliente_review_id"])
 
     def test_52_et10_et14_et15_geocode_ttl_shared_route_410_e_chat_readonly(self):
-        from datetime import datetime, timedelta
+        from datetime import datetime, timedelta, timezone
 
         import database
 
@@ -2030,7 +2030,9 @@ class TestMarketplaceFull(unittest.TestCase):
         database.save_cached_geocode(q_com_num, -23.5555, -46.6622, origem="ttl-test")
         self.assertEqual(database.get_cached_geocode(q_sem_num), (-23.5555, -46.6622))
 
-        expired_dt = (datetime.utcnow() - timedelta(days=35)).strftime("%Y-%m-%d %H:%M:%S")
+        expired_dt = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=35)).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
         conn = database.get_db_connection()
         conn.execute(
             "UPDATE geocode_cache SET criado_em = ? WHERE query = ?",

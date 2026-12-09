@@ -128,10 +128,10 @@ def health_check():
         "version": "2.0.0",
         "environment": "vercel" if os.environ.get("VERCEL") == "1" else "standalone",
     }
+    conn = None
     try:
         conn = compat_get_db_connection()
         conn.execute("SELECT 1").fetchone()
-        conn.close()
     except (sqlite3.Error, RuntimeError, ValueError, OSError, *PG_DB_ERRORS) as err:
         current_app.logger.error(
             "Falha de conexão no health check de banco de dados.",
@@ -140,6 +140,9 @@ def health_check():
         status["status"] = "degraded"
         status["database"] = "unavailable"
         return jsonify(status), 503
+    finally:
+        if conn is not None:
+            conn.close()
     return jsonify(status), 200
 
 

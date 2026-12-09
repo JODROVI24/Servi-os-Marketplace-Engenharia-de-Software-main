@@ -39,7 +39,8 @@ def list_services():
     only_available = request.args.get("only_available", "").strip().lower() in ("1", "true", "yes")
 
     conn = compat_get_db_connection()
-    sql = """
+    try:
+        sql = """
         SELECT
             s.id AS service_id,
             s.titulo,
@@ -70,27 +71,29 @@ def list_services():
         JOIN users u ON s.prestador_id = u.id
         WHERE s.ativo = 1 AND COALESCE(u.status_conta, 'ativo') = 'ativo'
     """
-    params = []
+        params = []
 
-    if only_available:
-        sql += " AND u.disponivel = 1"
+        if only_available:
+            sql += " AND u.disponivel = 1"
 
-    if cat and cat != "Todos":
-        sql += " AND LOWER(s.categoria) = LOWER(?)"
-        params.append(cat)
+        if cat and cat != "Todos":
+            sql += " AND LOWER(s.categoria) = LOWER(?)"
+            params.append(cat)
 
-    if query:
-        sql += (
-            " AND (LOWER(s.titulo) LIKE ? OR LOWER(s.descricao) LIKE ? OR LOWER(u.nome) LIKE ? "
-            "OR LOWER(COALESCE(s.bairro, u.bairro)) LIKE ? OR LOWER(COALESCE(s.cidade, u.cidade)) LIKE ?)"
-        )
-        like_q = f"%{query}%"
-        params.extend([like_q, like_q, like_q, like_q, like_q])
+        if query:
+            sql += (
+                " AND (LOWER(s.titulo) LIKE ? OR LOWER(s.descricao) LIKE ? OR LOWER(u.nome) LIKE ? "
+                "OR LOWER(COALESCE(s.bairro, u.bairro)) LIKE ? OR LOWER(COALESCE(s.cidade, u.cidade)) LIKE ?)"
+            )
+            like_q = f"%{query}%"
+            params.extend([like_q, like_q, like_q, like_q, like_q])
 
-    rows = conn.execute(sql, params).fetchall()
-    conn.close()
+        rows = conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
 
     results = []
+    has_user_coords = user_lat is not None and user_lng is not None
     center_lat = user_lat if user_lat is not None else -23.5653
     center_lng = user_lng if user_lng is not None else -46.6517
     force_approx = request.args.get("approx") == "1"
@@ -107,7 +110,7 @@ def list_services():
         svc_lng = r["lng"] if r["lng"] is not None else -46.6517
 
         dist_km = calcular_distancia(center_lat, center_lng, svc_lat, svc_lng)
-        if radius and dist_km > radius:
+        if radius is not None and (radius > 0 or has_user_coords) and dist_km > radius:
             continue
 
         v = int(row_get(r, "total_avaliacoes", 0) or 0)
@@ -255,17 +258,19 @@ def create_service():
         return jsonify({"error": "O preço deve ser um valor numérico positivo válido."}), 400
 
     conn = compat_get_db_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        INSERT INTO services (prestador_id, titulo, descricao, categoria, preco, cep, endereco, numero, bairro, cidade, estado, lat, lng, ativo)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-    """,
-        (user["id"], titulo, descricao, categoria, preco, cep, endereco, numero, bairro, cidade, estado, lat, lng),
-    )
-    conn.commit()
-    service_id = cursor.lastrowid
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO services (prestador_id, titulo, descricao, categoria, preco, cep, endereco, numero, bairro, cidade, estado, lat, lng, ativo)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        """,
+            (user["id"], titulo, descricao, categoria, preco, cep, endereco, numero, bairro, cidade, estado, lat, lng),
+        )
+        conn.commit()
+        service_id = cursor.lastrowid
+    finally:
+        conn.close()
 
     return jsonify({"message": "Anúncio publicado com sucesso com endereço real!", "id": service_id}), 201
 
@@ -380,22 +385,21 @@ def delete_service(service_id):
         return acct_err
 
     conn = compat_get_db_connection()
-    service = conn.execute("SELECT * FROM services WHERE id = ?", (service_id,)).fetchone()
-    if not service:
-        conn.close()
-        return jsonify({"error": "Serviço não encontrado."}), 404
-
-    if service["prestador_id"] != user["id"]:
-        conn.close()
-        return jsonify({"error": "Acesso negado."}), 403
-
     try:
-        conn.execute("DELETE FROM services WHERE id = ?", (service_id,))
-        conn.commit()
-    except DBIntegrityError:
-        conn.rollback()
-        conn.execute("UPDATE services SET ativo = 0 WHERE id = ?", (service_id,))
-        conn.commit()
+        service = conn.execute("SELECT * FROM services WHERE id = ?", (service_id,)).fetchone()
+        if not service:
+            return jsonify({"error": "Serviço não encontrado."}), 404
+
+        if service["prestador_id"] != user["id"]:
+            return jsonify({"error": "Acesso negado."}), 403
+
+        try:
+            conn.execute("DELETE FROM services WHERE id = ?", (service_id,))
+            conn.commit()
+        except DBIntegrityError:
+            conn.rollback()
+            conn.execute("UPDATE services SET ativo = 0 WHERE id = ?", (service_id,))
+            conn.commit()
     finally:
         conn.close()
 

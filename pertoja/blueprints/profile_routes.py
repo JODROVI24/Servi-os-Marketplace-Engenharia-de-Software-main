@@ -29,9 +29,7 @@ def register_profile_routes(auth_bp) -> None:
         if not user:
             return jsonify({"error": "Acesso não autorizado. Faça login."}), 401
 
-        conn = compat_get_db_connection()
         if request.method == "GET":
-            conn.close()
             return jsonify(
                 {
                     "id": user["id"],
@@ -106,42 +104,45 @@ def register_profile_routes(auth_bp) -> None:
 
         disponivel = 1 if data.get("disponivel", bool(user["disponivel"])) else 0
 
-        conn.execute(
-            """
-            UPDATE users
-            SET nome = ?, telefone = ?, bio = ?, cep = ?, endereco = ?, numero = ?, complemento = ?, bairro = ?, cidade = ?, estado = ?, lat = ?, lng = ?, disponivel = ?
-            WHERE id = ?
-        """,
-            (
-                nome,
-                telefone,
-                bio,
-                cep,
-                endereco,
-                numero,
-                complemento,
-                bairro,
-                cidade,
-                estado,
-                lat,
-                lng,
-                disponivel,
-                user["id"],
-            ),
-        )
-
-        if user["tipo"] == "prestador":
+        conn = compat_get_db_connection()
+        try:
             conn.execute(
                 """
-                UPDATE services
-                SET cep = ?, endereco = ?, numero = ?, bairro = ?, cidade = ?, estado = ?, lat = ?, lng = ?
-                WHERE prestador_id = ?
+                UPDATE users
+                SET nome = ?, telefone = ?, bio = ?, cep = ?, endereco = ?, numero = ?, complemento = ?, bairro = ?, cidade = ?, estado = ?, lat = ?, lng = ?, disponivel = ?
+                WHERE id = ?
             """,
-                (cep, endereco, numero, bairro, cidade, estado, lat, lng, user["id"]),
+                (
+                    nome,
+                    telefone,
+                    bio,
+                    cep,
+                    endereco,
+                    numero,
+                    complemento,
+                    bairro,
+                    cidade,
+                    estado,
+                    lat,
+                    lng,
+                    disponivel,
+                    user["id"],
+                ),
             )
 
-        conn.commit()
-        conn.close()
+            if user["tipo"] == "prestador":
+                conn.execute(
+                    """
+                    UPDATE services
+                    SET cep = ?, endereco = ?, numero = ?, bairro = ?, cidade = ?, estado = ?, lat = ?, lng = ?
+                    WHERE prestador_id = ?
+                """,
+                    (cep, endereco, numero, bairro, cidade, estado, lat, lng, user["id"]),
+                )
+
+            conn.commit()
+        finally:
+            conn.close()
 
         session["user_nome"] = nome
         return jsonify({"message": "Perfil e localização atualizados com sucesso!"})

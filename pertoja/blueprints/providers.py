@@ -22,18 +22,20 @@ def my_services():
         return jsonify({"error": "Acesso exclusivo para prestadores de serviço."}), 403
 
     conn = compat_get_db_connection()
-    include_all = request.args.get("all", "0") == "1"
-    if include_all:
-        services = conn.execute(
-            "SELECT * FROM services WHERE prestador_id = ? ORDER BY criado_em DESC",
-            (user["id"],),
-        ).fetchall()
-    else:
-        services = conn.execute(
-            "SELECT * FROM services WHERE prestador_id = ? AND ativo = 1 ORDER BY criado_em DESC",
-            (user["id"],),
-        ).fetchall()
-    conn.close()
+    try:
+        include_all = request.args.get("all", "0") == "1"
+        if include_all:
+            services = conn.execute(
+                "SELECT * FROM services WHERE prestador_id = ? ORDER BY criado_em DESC",
+                (user["id"],),
+            ).fetchall()
+        else:
+            services = conn.execute(
+                "SELECT * FROM services WHERE prestador_id = ? AND ativo = 1 ORDER BY criado_em DESC",
+                (user["id"],),
+            ).fetchall()
+    finally:
+        conn.close()
 
     return jsonify([dict(s) for s in services])
 
