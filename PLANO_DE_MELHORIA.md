@@ -23,7 +23,7 @@ Apesar da boa base arquitetural e de testes, a análise do código revelou ponto
 | **P1** | Segurança (Defense-in-Depth) | Usar `hmac.compare_digest` na validação do PIN de 4 dígitos (`codigo_confirmacao`) | `pertoja/blueprints/orders_lifecycle.py` | Comparação em tempo constante alinhada às boas práticas de autenticação | Concluído |
 | **P1** | DX / CI | Adicionar script `"test"` em `package.json` (`"npm run lint:js && npm run test:routing"`) | `package.json` | Permite executar a validação JS padrão com `npm test` | Concluído |
 | **P1** | Manutenibilidade | Substituir `datetime.utcnow()` por `datetime.now(timezone.utc)` | `tests/test_app.py` | Elimina `DeprecationWarning` e prepara a suíte para Python 3.13+ | Concluído |
-| **P2** | Escalabilidade | Adicionar paginação (`limit`/`offset` ou cursor) em `GET /api/orders` e `GET /api/services` | `pertoja/blueprints/orders.py`, `pertoja/blueprints/services.py` | Evita payloads excessivos e degradação de latência com o crescimento da base | Pendente |
+| **P2** | Escalabilidade | Adicionar paginação (`limit`/`offset` ou cursor) e cabeçalho `X-Total-Count` mantendo payload em array compatível em `GET /api/orders` e `GET /api/services` | `pertoja/blueprints/orders.py`, `pertoja/blueprints/services.py`, `pertoja/extensions.py` | Evita payloads excessivos e degradação de latência com o crescimento da base | Concluído (16/12/2026) |
 | **P2** | Cobertura E2E | Incluir testes E2E automatizados (Playwright) para fluxos principais (busca no mapa, checkout escrow e portais) | `tests/` | Valida integração real entre módulos ES (`public/js/modules/`) e API Flask | Pendente |
 
 ---

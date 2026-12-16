@@ -15,6 +15,8 @@ from pertoja.extensions import (
     is_review_revealed,
     log_escrow_ledger,
     mask_phone,
+    paginated_json_response,
+    parse_pagination_args,
     rate_limit,
     require_active_account,
     row_get,
@@ -363,6 +365,9 @@ def list_orders():
     user = get_current_user()
     if not user:
         return jsonify({"error": "Acesso não autorizado."}), 401
+    limit, offset, has_pagination, page_err = parse_pagination_args(request.args)
+    if page_err:
+        return jsonify({"error": page_err}), 400
 
     conn = compat_get_db_connection()
     try:
@@ -458,6 +463,8 @@ def list_orders():
             """
             orders = conn.execute(sql, (user["id"],)).fetchall()
 
+        total = len(orders)
+        orders = orders[offset : offset + limit] if limit is not None else orders[offset:]
         counterpart_tipo = "prestador" if user["tipo"] == "cliente" else "cliente"
         counterpart_reviews = {}
         order_ids = [o["order_id"] for o in orders]
@@ -533,7 +540,7 @@ def list_orders():
             item["prestador_telefone"] = mask_phone(item.get("prestador_telefone"))
 
         result.append(item)
-    return jsonify(result)
+    return paginated_json_response(result, total, limit, offset, has_pagination)
 
 
 register_order_lifecycle_routes(orders_bp)

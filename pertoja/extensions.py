@@ -496,6 +496,50 @@ def get_current_user():
     return user
 
 
+def parse_pagination_args(args, max_limit: int = 200) -> tuple[int | None, int, bool, str | None]:
+    """Lê e valida parâmetros opcionais `limit` e `offset` de querystring."""
+    raw_limit = args.get("limit")
+    raw_offset = args.get("offset")
+    has_pagination = raw_limit is not None or raw_offset is not None
+
+    limit: int | None = None
+    if raw_limit is not None:
+        try:
+            limit = int(raw_limit)
+        except (ValueError, TypeError):
+            return None, 0, True, "Parâmetro limit inválido."
+        if limit < 1 or limit > max_limit:
+            return None, 0, True, f"Parâmetro limit deve estar entre 1 e {max_limit}."
+
+    offset = 0
+    if raw_offset is not None:
+        try:
+            offset = int(raw_offset)
+        except (ValueError, TypeError):
+            return None, 0, True, "Parâmetro offset inválido."
+        if offset < 0:
+            return None, 0, True, "Parâmetro offset deve ser maior ou igual a 0."
+
+    return limit, offset, has_pagination, None
+
+
+def paginated_json_response(
+    items: list,
+    total: int,
+    limit: int | None = None,
+    offset: int = 0,
+    include_page_headers: bool = False,
+):
+    """Retorna array JSON compatível com cabeçalho X-Total-Count e metadados opcionais."""
+    resp = jsonify(items)
+    resp.headers["X-Total-Count"] = str(total)
+    if include_page_headers:
+        if limit is not None:
+            resp.headers["X-Limit"] = str(limit)
+        resp.headers["X-Offset"] = str(offset)
+    return resp
+
+
 def require_active_account(user):
     """Retorna resposta 403 se a conta autenticada estiver restrita ou suspensa."""
     status_conta = row_get(user, "status_conta", "ativo")

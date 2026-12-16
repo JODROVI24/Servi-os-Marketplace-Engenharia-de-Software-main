@@ -12,6 +12,8 @@ from pertoja.extensions import (
     compat_get_db_connection,
     get_current_user,
     mask_phone,
+    paginated_json_response,
+    parse_pagination_args,
     parse_positive_price,
     require_active_account,
     row_get,
@@ -37,6 +39,9 @@ def list_services():
         return jsonify({"error": "Parâmetro radius inválido."}), 400
     order = (request.args.get("order") or "distance").strip().lower()
     only_available = request.args.get("only_available", "").strip().lower() in ("1", "true", "yes")
+    limit, offset, has_pagination, page_err = parse_pagination_args(request.args)
+    if page_err:
+        return jsonify({"error": page_err}), 400
 
     conn = compat_get_db_connection()
     try:
@@ -199,7 +204,9 @@ def list_services():
         results.sort(key=lambda x: (-x["score"], x["distancia_km"]))
     else:
         results.sort(key=lambda x: x["distancia_km"])
-    return jsonify(results)
+    total = len(results)
+    paged = results[offset : offset + limit] if limit is not None else results[offset:]
+    return paginated_json_response(paged, total, limit, offset, has_pagination)
 
 
 @services_bp.route("/api/services", methods=["POST"])
