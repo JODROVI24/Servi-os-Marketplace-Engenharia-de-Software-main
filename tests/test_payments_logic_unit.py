@@ -208,3 +208,166 @@ def test_lookup_payment_tx_and_serialize_masks_provider_secrets():
         assert provider_view["payment_method_id"] is None
     finally:
         conn.close()
+
+
+def _make_escrow_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """
+        CREATE TABLE orders (
+            id INTEGER PRIMARY KEY,
+            status TEXT NOT NULL,
+            pago INTEGER DEFAULT 0,
+            escrow_status TEXT,
+            confirmado_cliente INTEGER DEFAULT 0,
+            metodo_pagamento TEXT,
+            preco_total REAL DEFAULT 0,
+            released_at TEXT,
+            atualizado_em TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE payment_transactions (
+            id INTEGER PRIMARY KEY,
+            status TEXT NOT NULL,
+            escrow_synced INTEGER DEFAULT 0,
+            paid_at TEXT,
+            atualizado_em TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE escrow_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL,
+            tipo_evento TEXT NOT NULL,
+            valor REAL NOT NULL,
+            status_escrow TEXT,
+            observacao TEXT
+        )
+        """
+    )
+    return conn
+
+
+def test_settle_payment_rejects_cancelled_and_disputed_orders():
+    conn = _make_escrow_conn()
+    try:
+        for bad_status in ("cancelado", "em_disputa"):
+            ok, msg = payments_logic.settle_payment_and_sync_escrow(
+                conn,
+                {"id": 1, "method": "pix"},
+                {"id": 1, "status": bad_status, "preco_total": 100.0},
+            )
+            assert ok is False
+            assert bad_status in msg
+    finally:
+        conn.close()
+
+
+def test_settle_payment_finalized_order_releases_escrow_and_rolls_back_double_sync():
+    conn = _make_escrow_conn()
+    try:
+        conn.execute("INSERT INTO orders (id, status, pago, preco_total) VALUES (1, 'finalizado', 0, 120.5)")
+        conn.execute("INSERT INTO payment_transactions (id, status, escrow_synced) VALUES (10, 'pending', 0)")
+        conn.commit()
+
+        ok, res = payments_logic.settle_payment_and_sync_escrow(
+            conn,
+            {"id": 10, "method": "pix"},
+            {"id": 1, "status": "finalizado", "preco_total": 120.5},
+        )
+        conn.commit()
+        assert ok is True
+        assert res == {"status": "released", "escrow_status": "liberado"}
+
+        order_row = conn.execute(
+            "SELECT pago, escrow_status, confirmado_cliente, metodo_pagamento FROM orders WHERE id = 1"
+        ).fetchone()
+        assert dict(order_row) == {
+            "pago": 1,
+            "escrow_status": "liberado",
+            "confirmado_cliente": 1,
+            "metodo_pagamento": "pix",
+        }
+        tx_row = conn.execute("SELECT status, escrow_synced FROM payment_transactions WHERE id = 10").fetchone()
+        assert dict(tx_row) == {"status": "released", "escrow_synced": 1}
+        ledger_row = conn.execute(
+            "SELECT tipo_evento, valor, status_escrow FROM escrow_ledger WHERE order_id = 1"
+        ).fetchone()
+        assert dict(ledger_row) == {"tipo_evento": "escrow_release", "valor": 120.5, "status_escrow": "liberado"}
+
+        # Double-sync on a fresh unpaid order with an already-synced payment rolls back the order update
+        conn.execute("INSERT INTO orders (id, status, pago, preco_total) VALUES (2, 'finalizado', 0, 50.0)")
+        conn.commit()
+        ok_dup, msg_dup = payments_logic.settle_payment_and_sync_escrow(
+            conn,
+            {"id": 10, "method": "pix"},
+            {"id": 2, "status": "finalizado", "preco_total": 50.0},
+        )
+        assert ok_dup is False
+        assert "sincronizado" in msg_dup
+        assert conn.execute("SELECT pago FROM orders WHERE id = 2").fetchone()["pago"] == 0
+
+        # Already-paid order fails cleanly
+        ok_paid, msg_paid = payments_logic.settle_payment_and_sync_escrow(
+            conn,
+            {"id": 10, "method": "pix"},
+            {"id": 1, "status": "finalizado", "preco_total": 120.5},
+        )
+        assert ok_paid is False
+        assert "pago" in msg_paid
+    finally:
+        conn.close()
+
+
+def test_settle_payment_in_progress_holds_escrow_and_rolls_back_conflicts():
+    conn = _make_escrow_conn()
+    try:
+        conn.execute("INSERT INTO orders (id, status, pago, preco_total) VALUES (3, 'aceito', 0, 80.0)")
+        conn.execute("INSERT INTO payment_transactions (id, status, escrow_synced) VALUES (20, 'pending', 0)")
+        conn.commit()
+
+        ok, res = payments_logic.settle_payment_and_sync_escrow(
+            conn,
+            {"id": 20, "method": "cartao"},
+            {"id": 3, "status": "aceito", "preco_total": 80.0},
+        )
+        conn.commit()
+        assert ok is True
+        assert res == {"status": "escrow_held", "escrow_status": "retido"}
+
+        order_row = conn.execute("SELECT pago, escrow_status, metodo_pagamento FROM orders WHERE id = 3").fetchone()
+        assert dict(order_row) == {"pago": 1, "escrow_status": "retido", "metodo_pagamento": "cartao"}
+        tx_row = conn.execute("SELECT status, escrow_synced FROM payment_transactions WHERE id = 20").fetchone()
+        assert dict(tx_row) == {"status": "escrow_held", "escrow_synced": 1}
+        ledger_row = conn.execute(
+            "SELECT tipo_evento, valor, status_escrow FROM escrow_ledger WHERE order_id = 3"
+        ).fetchone()
+        assert dict(ledger_row) == {"tipo_evento": "escrow_hold", "valor": 80.0, "status_escrow": "retido"}
+
+        # Already-paid order fails
+        ok_paid, _ = payments_logic.settle_payment_and_sync_escrow(
+            conn,
+            {"id": 20, "method": "cartao"},
+            {"id": 3, "status": "aceito", "preco_total": 80.0},
+        )
+        assert ok_paid is False
+
+        # Double-sync rolls back unpaid order
+        conn.execute("INSERT INTO orders (id, status, pago, preco_total) VALUES (4, 'aceito', 0, 60.0)")
+        conn.commit()
+        ok_dup, msg_dup = payments_logic.settle_payment_and_sync_escrow(
+            conn,
+            {"id": 20, "method": "cartao"},
+            {"id": 4, "status": "aceito", "preco_total": 60.0},
+        )
+        assert ok_dup is False
+        assert "sincronizado" in msg_dup
+        assert conn.execute("SELECT pago FROM orders WHERE id = 4").fetchone()["pago"] == 0
+    finally:
+        conn.close()

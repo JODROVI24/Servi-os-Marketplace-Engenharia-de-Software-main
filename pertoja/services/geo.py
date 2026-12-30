@@ -1,5 +1,6 @@
 """Serviços de consulta de CEP e geocodificação multinível com cache."""
 
+import math
 import os
 import re
 import threading
@@ -38,6 +39,23 @@ def _throttle_nominatim_request() -> None:
             if elapsed < NOMINATIM_MIN_INTERVAL_SECONDS:
                 time.sleep(NOMINATIM_MIN_INTERVAL_SECONDS - elapsed)
         _last_nominatim_request_at = time.monotonic()
+
+
+def _is_valid_lat_lng(lat: float, lng: float) -> bool:
+    """Valida se latitude e longitude são finitas e estão dentro dos limites WGS-84."""
+    return math.isfinite(lat) and math.isfinite(lng) and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0
+
+
+def _parse_valid_coords(raw_lat, raw_lng) -> tuple[float, float] | None:
+    """Converte e valida um par (lat, lng), rejeitando NaN, Inf e valores fora de WGS-84."""
+    if raw_lat is None or raw_lng is None or str(raw_lat).strip() == "" or str(raw_lng).strip() == "":
+        return None
+    try:
+        lat_f = float(raw_lat)
+        lng_f = float(raw_lng)
+    except (ValueError, TypeError):
+        return None
+    return (lat_f, lng_f) if _is_valid_lat_lng(lat_f, lng_f) else None
 
 
 def geocode_address(
@@ -111,8 +129,10 @@ def geocode_address(
             if resp.status_code == 200:
                 res = resp.json()
                 if res and len(res) > 0:
-                    lat_found = float(res[0]["lat"])
-                    lng_found = float(res[0]["lon"])
+                    parsed = _parse_valid_coords(res[0]["lat"], res[0]["lon"])
+                    if parsed is None:
+                        continue
+                    lat_found, lng_found = parsed
                     save_cached_geocode(cand, lat_found, lng_found, origem="nominatim-v2")
                     if precise and cache_query and cand != cache_query:
                         save_cached_geocode(cache_query, lat_found, lng_found, origem="nominatim-v2")
@@ -131,12 +151,16 @@ def geocode_address(
 
 def lookup_cep_and_coords(clean_cep: str):
     """Consulta ViaCEP/BrasilAPI e enriquece o endereço com coordenadas geográficas."""
+    digits = re.sub(r"\D", "", str(clean_cep or ""))
+    if len(digits) != 8:
+        return None
+
     req_mod = resolve_compat("app", "requests", requests)
     data = None
     backup_coords = None
 
     try:
-        resp = req_mod.get(f"https://viacep.com.br/ws/{clean_cep}/json/", timeout=4)
+        resp = req_mod.get(f"https://viacep.com.br/ws/{digits}/json/", timeout=4)
         if resp.status_code == 200:
             v_data = resp.json()
             if not v_data.get("erro"):
@@ -147,21 +171,19 @@ def lookup_cep_and_coords(clean_cep: str):
     if not data or not data.get("localidade"):
         try:
             r_brasil = req_mod.get(
-                f"https://brasilapi.com.br/api/cep/v2/{clean_cep}",
+                f"https://brasilapi.com.br/api/cep/v2/{digits}",
                 headers={"User-Agent": "PertoJaMarketplace/2.0 (suporte@pertoja.com.br)"},
                 timeout=3.5,
             )
             if r_brasil.status_code == 200:
                 b_json = r_brasil.json()
                 coords = b_json.get("location", {}).get("coordinates", {})
-                if coords.get("latitude") and coords.get("longitude"):
-                    try:
-                        backup_coords = (float(coords["latitude"]), float(coords["longitude"]))
-                    except (ValueError, TypeError):
-                        pass
+                parsed_backup = _parse_valid_coords(coords.get("latitude"), coords.get("longitude"))
+                if parsed_backup is not None:
+                    backup_coords = parsed_backup
 
                 data = {
-                    "cep": b_json.get("cep") or clean_cep,
+                    "cep": b_json.get("cep") or digits,
                     "logradouro": b_json.get("street") or "",
                     "bairro": b_json.get("neighborhood") or "",
                     "localidade": b_json.get("city") or "",
@@ -193,14 +215,15 @@ def lookup_cep_and_coords(clean_cep: str):
     if (lat is None or lng is None) and not backup_coords:
         try:
             r_b = req_mod.get(
-                f"https://brasilapi.com.br/api/cep/v2/{clean_cep}",
+                f"https://brasilapi.com.br/api/cep/v2/{digits}",
                 headers={"User-Agent": "PertoJaMarketplace/2.0 (suporte@pertoja.com.br)"},
                 timeout=3.0,
             )
             if r_b.status_code == 200:
                 c = r_b.json().get("location", {}).get("coordinates", {})
-                if c.get("latitude") and c.get("longitude"):
-                    backup_coords = (float(c["latitude"]), float(c["longitude"]))
+                parsed_backup = _parse_valid_coords(c.get("latitude"), c.get("longitude"))
+                if parsed_backup is not None:
+                    backup_coords = parsed_backup
         except (requests.RequestException, ValueError, TypeError, AttributeError, OSError):
             pass
 
